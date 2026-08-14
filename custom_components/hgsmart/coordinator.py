@@ -44,16 +44,19 @@ class HGSmartDataUpdateCoordinator(DataUpdateCoordinator):
             if not devices:
                 raise UpdateFailed("No devices found or API error")
 
-            # Filter to only S25D devices (only tested model)
             supported_devices = []
             for device in devices:
                 device_type = device.get("type", "")
-                if device_type.startswith("S25") or device_type.startswith("S30"):
+                if (
+                    device_type.startswith("S25")
+                    or device_type.startswith("S30")
+                    or device_type.startswith("SW")
+                ):
                     supported_devices.append(device)
                 else:
                     _LOGGER.warning(
                         "Skipping unsupported device model '%s' (name: %s, id: %s). "
-                        "Only S25/D and S30/D models are currently supported.",
+                        "Only S25/D, S30/D, and SW models are currently supported.",
                         device_type,
                         device.get("name", "Unknown"),
                         device.get("deviceId", "Unknown"),
@@ -62,41 +65,47 @@ class HGSmartDataUpdateCoordinator(DataUpdateCoordinator):
             if not supported_devices:
                 raise UpdateFailed("No supported devices found")
 
-            # Fetch stats for each device
             device_data = {}
             for device in supported_devices:
                 device_id = device["deviceId"]
-                stats = await self.api.get_feeder_stats(device_id)
+                device_type = device.get("type", "")
+                is_fountain = device_type.startswith("SW")
+
                 attributes = await self.api.get_device_attributes(device_id)
-                today_events = await self.api.get_device_today_events(device_id)
 
-                # Parse schedule slots from attributes
-                schedules = {}
-                if attributes:
-                    for slot in range(SCHEDULE_SLOTS):  # Slots 0-5
-                        plan_key = f"plan{slot}"
-                        plan_value = attributes.get(plan_key, "0")
-                        parsed = parse_plan_value(str(plan_value))
+                if is_fountain:
+                    # Fountains have no food stats or feeding schedules
+                    stats = {}
+                    today_events = {"events": [], "total": 0}
+                    schedules = {}
+                else:
+                    stats = await self.api.get_feeder_stats(device_id)
+                    today_events = await self.api.get_device_today_events(device_id)
 
-                        if parsed:
-                            schedules[slot] = parsed
-                        else:
-                            # Default disabled slot
-                            schedules[slot] = {
-                                "enabled": False,
-                                "hour": 8,  # Default 8:00 UTC
-                                "minute": 0,
-                                "portions": 1,
-                                "slot": slot,
-                            }
+                    schedules = {}
+                    if attributes:
+                        for slot in range(SCHEDULE_SLOTS):
+                            plan_key = f"plan{slot}"
+                            plan_value = attributes.get(plan_key, "0")
+                            parsed = parse_plan_value(str(plan_value))
+
+                            if parsed:
+                                schedules[slot] = parsed
+                            else:
+                                schedules[slot] = {
+                                    "enabled": False,
+                                    "hour": 8,
+                                    "minute": 0,
+                                    "portions": 1,
+                                    "slot": slot,
+                                }
 
                 device_data[device_id] = {
                     "device_info": device,
                     "stats": stats or {},
                     "attributes": attributes or {},
                     "schedules": schedules,
-                    "today_events": today_events
-                    or {"events": [], "total": 0},
+                    "today_events": today_events or {"events": [], "total": 0},
                 }
 
             return device_data

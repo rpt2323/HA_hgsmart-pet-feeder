@@ -81,9 +81,14 @@ async def async_setup_entry(
     entities = []
     for device_id, device_data in coordinator.data.items():
         device_info = device_data["device_info"]
-        entities.append(
-            HGSmartMealCallSoundSelect(coordinator, api, device_id, device_info)
-        )
+        is_fountain = str(device_info.get("type", "")).startswith("SW")
+
+        if is_fountain:
+            entities.append(HGSmartModeSelect(coordinator, api, device_id, device_info))
+        else:
+            entities.append(
+                HGSmartMealCallSoundSelect(coordinator, api, device_id, device_info)
+            )
 
     async_add_entities(entities)
 
@@ -151,6 +156,60 @@ class HGSmartMealCallSoundSelect(CoordinatorEntity, SelectEntity):
     @property
     def available(self) -> bool:
         """Return if entity is available."""
+        return (
+            self.coordinator.last_update_success
+            and self.device_id in self.coordinator.data
+        )
+
+
+WORKMODE_OPTIONS = {"1": "Smart", "2": "Normal", "3": "Intermittent"}
+WORKMODE_REVERSE = {v: k for k, v in WORKMODE_OPTIONS.items()}
+
+
+class HGSmartModeSelect(CoordinatorEntity, SelectEntity):
+    """Select pump work mode for fountain."""
+
+    _attr_options = list(WORKMODE_OPTIONS.values())
+
+    def __init__(self, coordinator, api, device_id, device_info) -> None:
+        super().__init__(coordinator)
+        self.api = api
+        self.device_id = device_id
+        self._attr_unique_id = f"{device_id}_mode"
+        self._attr_name = f"{device_info['name']} Mode"
+        self._attr_icon = "mdi:pump"
+        self._attr_device_info = get_device_info(device_id, device_info)
+
+    @property
+    def current_option(self) -> str | None:
+        device_data = self.coordinator.data.get(self.device_id)
+        if not device_data:
+            return None
+        raw = device_data.get("attributes", {}).get("workmode")
+        return WORKMODE_OPTIONS.get(str(raw)) if raw is not None else None
+
+    async def async_select_option(self, option: str) -> None:
+        if option not in WORKMODE_REVERSE:
+            raise ValueError(f"Invalid mode: {option}")
+        raw = WORKMODE_REVERSE[option]
+        device_data = self.coordinator.data.get(self.device_id)
+        if not device_data:
+            raise HomeAssistantError("Device data not available")
+        old = device_data.get("attributes", {}).get("workmode")
+        device_data.setdefault("attributes", {})["workmode"] = raw
+        self.async_write_ha_state()
+        try:
+            success = await self.api.set_device_attribute(self.device_id, "workmode", raw)
+            if not success:
+                raise HomeAssistantError("Failed to set fountain mode")
+        except Exception:
+            device_data["attributes"]["workmode"] = old
+            self.async_write_ha_state()
+            raise
+        await self.coordinator.async_request_refresh()
+
+    @property
+    def available(self) -> bool:
         return (
             self.coordinator.last_update_success
             and self.device_id in self.coordinator.data

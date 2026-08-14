@@ -32,6 +32,9 @@ async def async_setup_entry(
         entities.append(HGSmartOnlineSensor(coordinator, device_id, device_info))
         entities.append(HGSmartBatterySensor(coordinator, device_id, device_info))
 
+        if str(device_info.get("type", "")).startswith("SW"):
+            entities.append(HGSmartLowWaterSensor(coordinator, device_id, device_info))
+
     async_add_entities(entities)
 
 
@@ -96,6 +99,32 @@ class HGSmartBatterySensor(CoordinatorEntity, BinarySensorEntity):
     @property
     def available(self) -> bool:
         """Return if entity is available."""
+        return (
+            self.coordinator.last_update_success
+            and self.device_id in self.coordinator.data
+        )
+
+
+class HGSmartLowWaterSensor(CoordinatorEntity, BinarySensorEntity):
+    """Binary sensor for fountain low water level."""
+
+    def __init__(self, coordinator, device_id, device_info) -> None:
+        super().__init__(coordinator)
+        self.device_id = device_id
+        self._attr_unique_id = f"{device_id}_low_water"
+        self._attr_name = f"{device_info['name']} Low Water"
+        self._attr_device_class = BinarySensorDeviceClass.PROBLEM
+        self._attr_device_info = get_device_info(device_id, device_info)
+
+    @property
+    def is_on(self) -> bool:
+        device_data = self.coordinator.data.get(self.device_id)
+        if device_data and device_data.get("attributes"):
+            return device_data["attributes"].get("water_level") == "0"
+        return False
+
+    @property
+    def available(self) -> bool:
         return (
             self.coordinator.last_update_success
             and self.device_id in self.coordinator.data

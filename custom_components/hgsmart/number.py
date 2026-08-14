@@ -34,22 +34,26 @@ async def async_setup_entry(
     entities = []
     for device_id, device_data in coordinator.data.items():
         device_info = device_data["device_info"]
+        is_fountain = str(device_info.get("type", "")).startswith("SW")
 
-        # Add manual feed portions entity
-        entities.append(
-            HGSmartManualFeedPortions(hass, entry.entry_id, coordinator, device_id, device_info)
-        )
-
-        # Add food remaining percentage entity
-        entities.append(
-            HGSmartFoodRemainingNumber(coordinator, api, device_id, device_info)
-        )
-
-        # Add schedule portions entities for each slot
-        for slot in range(SCHEDULE_SLOTS):
+        # All number entities (manual feed, food remaining, schedule portions)
+        # are feeder-only; fountains have none.
+        if not is_fountain:
+            # Add manual feed portions entity
             entities.append(
-                HGSmartSchedulePortions(coordinator, api, device_id, device_info, slot)
+                HGSmartManualFeedPortions(hass, entry.entry_id, coordinator, device_id, device_info)
             )
+
+            # Add food remaining percentage entity
+            entities.append(
+                HGSmartFoodRemainingNumber(coordinator, api, device_id, device_info)
+            )
+
+            # Add schedule portions entities for each slot
+            for slot in range(SCHEDULE_SLOTS):
+                entities.append(
+                    HGSmartSchedulePortions(coordinator, api, device_id, device_info, slot)
+                )
 
     async_add_entities(entities)
 

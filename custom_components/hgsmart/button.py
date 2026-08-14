@@ -29,8 +29,13 @@ async def async_setup_entry(
     entities = []
     for device_id, device_data in coordinator.data.items():
         device_info = device_data["device_info"]
-        entities.append(HGSmartFeedButton(hass, entry.entry_id, coordinator, api, device_id, device_info))
-        entities.append(HGSmartResetDesiccantButton(coordinator, api, device_id, device_info))
+        is_fountain = str(device_info.get("type", "")).startswith("SW")
+
+        if is_fountain:
+            entities.append(HGSmartResetFilterButton(coordinator, api, device_id, device_info))
+        else:
+            entities.append(HGSmartFeedButton(hass, entry.entry_id, coordinator, api, device_id, device_info))
+            entities.append(HGSmartResetDesiccantButton(coordinator, api, device_id, device_info))
 
     async_add_entities(entities)
 
@@ -115,6 +120,36 @@ class HGSmartResetDesiccantButton(CoordinatorEntity, ButtonEntity):
     @property
     def available(self) -> bool:
         """Return if entity is available."""
+        return (
+            self.coordinator.last_update_success
+            and self.device_id in self.coordinator.data
+        )
+
+
+class HGSmartResetFilterButton(CoordinatorEntity, ButtonEntity):
+    """Button to reset fountain filter timer."""
+
+    def __init__(self, coordinator, api, device_id, device_info) -> None:
+        super().__init__(coordinator)
+        self.api = api
+        self.device_id = device_id
+        self._attr_unique_id = f"{device_id}_reset_filter"
+        self._attr_name = f"{device_info['name']} Reset Filter"
+        self._attr_icon = "mdi:air-filter"
+        self._attr_device_info = get_device_info(device_id, device_info)
+
+    async def async_press(self) -> None:
+        _LOGGER.info("Reset filter button pressed for device %s", self.device_id)
+        success = await self.api.reset_desiccant(self.device_id)
+        if success:
+            _LOGGER.info("Filter reset successfully")
+            await self.coordinator.async_request_refresh()
+        else:
+            _LOGGER.error("Filter reset failed")
+            raise HomeAssistantError("Failed to reset filter timer")
+
+    @property
+    def available(self) -> bool:
         return (
             self.coordinator.last_update_success
             and self.device_id in self.coordinator.data

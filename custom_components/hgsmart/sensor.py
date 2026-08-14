@@ -1,4 +1,4 @@
-"""Sensor platform for HGSmart Pet Feeder."""
+"""Sensor platform for HGSmart Pet Feeder and Fountain."""
 import logging
 from typing import Any
 
@@ -8,6 +8,7 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.config_entries import ConfigEntry
+from datetime import datetime
 from homeassistant.const import PERCENTAGE, UnitOfTime
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -31,55 +32,58 @@ async def async_setup_entry(
     entities = []
     for device_id, device_data in coordinator.data.items():
         device_info = device_data["device_info"]
-        
-        # Add food remaining sensor
-        entities.append(
-            HGSmartFoodRemainingSensor(coordinator, device_id, device_info)
-        )
-        
-        # Add desiccant expiry sensor
-        entities.append(
-            HGSmartDesiccantExpirySensor(coordinator, device_id, device_info)
-        )
-        
-        # Add battery level sensor
+        is_fountain = str(device_info.get("type", "")).startswith("SW")
+
+        # Sensors shared by feeders and fountains
         entities.append(
             HGSmartBatteryLevelSensor(coordinator, device_id, device_info)
         )
-
-        model = str(device_info.get("type", "")).upper()
-        if model.startswith("S"):
-            model = model[1:]
-        hopper_type = model[0] if len(model) >= 1 else "1"
-        has_two_bowls = model.endswith("D")
-
-        # Add eating stats sensors based on hopper type and bowl count
-        if hopper_type != "2":
-            if has_two_bowls:
-                entities.append(
-                    HGSmartEatingCountSensor(coordinator, device_id, device_info, "Left", "1")
-                )
-                entities.append(
-                    HGSmartEatingDurationSensor(coordinator, device_id, device_info, "Left", "1")
-                )
-                entities.append(
-                    HGSmartEatingCountSensor(coordinator, device_id, device_info, "Right", "2")
-                )
-                entities.append(
-                    HGSmartEatingDurationSensor(coordinator, device_id, device_info, "Right", "2")
-                )
-            else:
-                entities.append(
-                    HGSmartEatingCountSensor(coordinator, device_id, device_info, None, "1")
-                )
-                entities.append(
-                    HGSmartEatingDurationSensor(coordinator, device_id, device_info, None, "1")
-                )
-
-        # Add today's events sensor
         entities.append(
             HGSmartTodayEventsSensor(coordinator, device_id, device_info)
         )
+
+        if is_fountain:
+            # Fountain-only sensors
+            entities.append(HGSmartFilterDaysRemainingSensor(coordinator, device_id, device_info))
+            entities.append(HGSmartAvgDrinkingDurationSensor(coordinator, device_id, device_info))
+            entities.append(HGSmartTodayDrinkingCountSensor(coordinator, device_id, device_info))
+        else:
+            # Feeder-only sensors
+            entities.append(
+                HGSmartFoodRemainingSensor(coordinator, device_id, device_info)
+            )
+            entities.append(
+                HGSmartDesiccantExpirySensor(coordinator, device_id, device_info)
+            )
+
+            model = str(device_info.get("type", "")).upper()
+            if model.startswith("S"):
+                model = model[1:]
+            hopper_type = model[0] if len(model) >= 1 else "1"
+            has_two_bowls = model.endswith("D")
+
+            # Add eating stats sensors based on hopper type and bowl count
+            if hopper_type != "2":
+                if has_two_bowls:
+                    entities.append(
+                        HGSmartEatingCountSensor(coordinator, device_id, device_info, "Left", "1")
+                    )
+                    entities.append(
+                        HGSmartEatingDurationSensor(coordinator, device_id, device_info, "Left", "1")
+                    )
+                    entities.append(
+                        HGSmartEatingCountSensor(coordinator, device_id, device_info, "Right", "2")
+                    )
+                    entities.append(
+                        HGSmartEatingDurationSensor(coordinator, device_id, device_info, "Right", "2")
+                    )
+                else:
+                    entities.append(
+                        HGSmartEatingCountSensor(coordinator, device_id, device_info, None, "1")
+                    )
+                    entities.append(
+                        HGSmartEatingDurationSensor(coordinator, device_id, device_info, None, "1")
+                    )
 
     async_add_entities(entities)
 
@@ -344,3 +348,100 @@ class HGSmartTodayEventsSensor(HGSmartSensorBase):
                 attrs["last_event_desc"] = first.get("eventDesc")
                 attrs["last_event_code"] = first.get("event")
         return attrs
+
+
+FOUNTAIN_FILTER_LIFESPAN_DAYS = 30
+
+
+class HGSmartFilterDaysRemainingSensor(HGSmartSensorBase):
+    """Sensor for fountain filter days remaining."""
+
+    def __init__(self, coordinator, device_id, device_info) -> None:
+        super().__init__(coordinator, device_id, device_info)
+        self._attr_unique_id = f"{device_id}_filter_days_remaining"
+        self._attr_name = f"{device_info['name']} Filter Days Remaining"
+        self._attr_native_unit_of_measurement = UnitOfTime.DAYS
+        self._attr_state_class = SensorStateClass.MEASUREMENT
+        self._attr_icon = "mdi:air-filter"
+
+    @property
+    def native_value(self) -> int | None:
+        device_data = self.coordinator.data.get(self.device_id)
+        if device_data and device_data.get("device_info"):
+            date_str = device_data["device_info"].get("desiccantDate")
+            if date_str:
+                try:
+                    changed = datetime.fromisoformat(date_str)
+                    elapsed = (datetime.now(tz=changed.tzinfo) - changed).days
+                    return max(0, FOUNTAIN_FILTER_LIFESPAN_DAYS - elapsed)
+                except ValueError:
+                    return None
+        return None
+
+
+class HGSmartAvgDrinkingDurationSensor(HGSmartSensorBase):
+    """Sensor for average drinking session duration."""
+
+    def __init__(self, coordinator, device_id, device_info) -> None:
+        super().__init__(coordinator, device_id, device_info)
+        self._attr_unique_id = f"{device_id}_avg_drinking_duration"
+        self._attr_name = f"{device_info['name']} Avg Drinking Duration"
+        self._attr_device_class = SensorDeviceClass.DURATION
+        self._attr_native_unit_of_measurement = UnitOfTime.MINUTES
+        self._attr_state_class = SensorStateClass.MEASUREMENT
+        self._attr_icon = "mdi:cup-water"
+
+    @property
+    def native_value(self) -> float | None:
+        device_data = self.coordinator.data.get(self.device_id)
+        if not device_data:
+            return None
+        attrs = device_data.get("attributes", {})
+        drink_time = attrs.get("drink_time")
+        if drink_time is None:
+            return None
+        try:
+            total = int(drink_time)
+        except ValueError:
+            return None
+        # Use eating count from stats if available, else today_events count
+        count = None
+        stats = device_data.get("stats", {})
+        eating = stats.get("eating")
+        if isinstance(eating, list) and eating:
+            item = eating[0]
+            if isinstance(item, dict) and item.get("time") is not None:
+                try:
+                    count = int(item["time"])
+                except (ValueError, TypeError):
+                    pass
+        if not count:
+            payload = device_data.get("today_events") or {}
+            events = payload.get("events")
+            if isinstance(events, list):
+                count = len(events)
+        if not count:
+            return float(total)
+        return round(total / count, 1)
+
+
+class HGSmartTodayDrinkingCountSensor(HGSmartSensorBase):
+    """Sensor for today's drinking session count."""
+
+    def __init__(self, coordinator, device_id, device_info) -> None:
+        super().__init__(coordinator, device_id, device_info)
+        self._attr_unique_id = f"{device_id}_today_drinking_count"
+        self._attr_name = f"{device_info['name']} Today's Drinking Count"
+        self._attr_state_class = SensorStateClass.MEASUREMENT
+        self._attr_icon = "mdi:cup-water"
+
+    @property
+    def native_value(self) -> int | None:
+        device_data = self.coordinator.data.get(self.device_id)
+        if not device_data:
+            return None
+        payload = device_data.get("today_events") or {}
+        events = payload.get("events")
+        if not isinstance(events, list):
+            return 0
+        return len(events)

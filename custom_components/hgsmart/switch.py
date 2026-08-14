@@ -39,16 +39,19 @@ async def async_setup_entry(
     entities = []
     for device_id, device_data in coordinator.data.items():
         device_info = device_data["device_info"]
+        is_fountain = str(device_info.get("type", "")).startswith("SW")
 
-        # Add schedule enable switches for each slot
-        for slot in range(SCHEDULE_SLOTS):
-            entities.append(
-                HGSmartScheduleSwitch(coordinator, api, device_id, device_info, slot)
-            )
-
+        # Button lockout applies to feeders and fountains
         entities.append(
             HGSmartButtonLockoutSwitch(coordinator, api, device_id, device_info)
         )
+
+        if not is_fountain:
+            # Feeding schedules are feeder-only
+            for slot in range(SCHEDULE_SLOTS):
+                entities.append(
+                    HGSmartScheduleSwitch(coordinator, api, device_id, device_info, slot)
+                )
 
     async_add_entities(entities)
 
